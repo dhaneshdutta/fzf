@@ -65,3 +65,59 @@ func TestHistory(t *testing.T) {
 		compare(maxHistory-1, "foobarbaz")
 	}
 }
+
+func TestHistoryConcurrentAppend(t *testing.T) {
+	f, _ := os.CreateTemp("", "fzf-history-concurrent")
+	f.Close()
+	defer os.Remove(f.Name())
+
+	// Session A starts first and stays open.
+	old, err := NewHistory(f.Name(), 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Other sessions accept queries while A is still open.
+	for _, q := range []string{"one", "two"} {
+		s, err := NewHistory(f.Name(), 50)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.append(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A exits last; its query must not erase "one" and "two" (#5008).
+	if err := old.append("three"); err != nil {
+		t.Fatal(err)
+	}
+
+	h, err := NewHistory(f.Name(), 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"one", "two", "three", ""}
+	if len(h.lines) != len(want) {
+		t.Fatalf("Expected lines %q, actual %q", want, h.lines)
+	}
+	for i := range want {
+		if h.lines[i] != want[i] {
+			t.Errorf("lines[%d]: expected %q, actual %q", i, want[i], h.lines[i])
+		}
+	}
+
+	// If the file was deleted while the session was open, appending
+	// recreates it from the in-memory entries.
+	if err := os.Remove(f.Name()); err != nil {
+		t.Fatal(err)
+	}
+	if err := old.append("four"); err != nil {
+		t.Fatal(err)
+	}
+	h, err = NewHistory(f.Name(), 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(h.lines) != 5 || h.lines[3] != "four" {
+		t.Errorf("Expected recreated history ending in %q, actual %q", "four", h.lines)
+	}
+}

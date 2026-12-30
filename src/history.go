@@ -15,6 +15,32 @@ type History struct {
 	cursor   int
 }
 
+// readHistoryLines reads the entries stored in the history file at path,
+// without the trailing empty slot kept in History.lines.
+func readHistoryLines(path string) ([]string, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	trimmed := strings.Trim(string(data), "\n")
+	if len(trimmed) == 0 {
+		return nil, nil
+	}
+	return strings.Split(trimmed, "\n"), nil
+}
+
+func equalLines(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
 // NewHistory returns the pointer to a new History struct
 func NewHistory(path string, maxSize int) (*History, error) {
 	fmtError := func(e error) error {
@@ -24,24 +50,19 @@ func NewHistory(path string, maxSize int) (*History, error) {
 		return errors.New("invalid history file: " + e.Error())
 	}
 
-	// Read history file
-	data, err := os.ReadFile(path)
+	entries, err := readHistoryLines(path)
 	if err != nil {
 		// If it doesn't exist, check if we can create a file with the name
 		if os.IsNotExist(err) {
-			data = []byte{}
-			if err := os.WriteFile(path, data, 0600); err != nil {
+			if err := os.WriteFile(path, []byte{}, 0600); err != nil {
 				return nil, fmtError(err)
 			}
+			entries = nil
 		} else {
 			return nil, fmtError(err)
 		}
 	}
-	// Split lines and limit the maximum number of lines
-	lines := strings.Split(strings.Trim(string(data), "\n"), "\n")
-	if len(lines[len(lines)-1]) > 0 {
-		lines = append(lines, "")
-	}
+	lines := append(entries, "")
 	return &History{
 		path:     path,
 		maxSize:  maxSize,
@@ -56,7 +77,33 @@ func (h *History) append(line string) error {
 		return nil
 	}
 
-	lines := append(h.lines[:len(h.lines)-1], line)
+	// Re-read the file before writing. Our in-memory lines were loaded when
+	// the session started, so writing them back verbatim would erase entries
+	// appended by other sessions in the meantime (#5008). Entries other
+	// sessions added are kept; ours are appended after them. If the file
+	// cannot be read (e.g. it was deleted), fall back to the in-memory
+	// lines so it gets recreated below.
+	entries := h.lines[:len(h.lines)-1]
+	if fresh, err := readHistoryLines(h.path); err == nil && !equalLines(fresh, entries) {
+		delta := len(fresh) - len(entries)
+		modified := make(map[int]string, len(h.modified))
+		for idx, str := range h.modified {
+			if shifted := idx + delta; shifted >= 0 && shifted < len(fresh) {
+				modified[shifted] = str
+			}
+		}
+		h.modified = modified
+		if shifted := h.cursor + delta; shifted >= 0 && shifted <= len(fresh) {
+			h.cursor = shifted
+		} else if h.cursor > len(fresh) {
+			h.cursor = len(fresh)
+		} else {
+			h.cursor = 0
+		}
+		entries = fresh
+	}
+
+	lines := append(entries, line)
 	if len(lines) > h.maxSize {
 		lines = lines[len(lines)-h.maxSize:]
 	}
