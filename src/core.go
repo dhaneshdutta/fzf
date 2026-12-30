@@ -129,7 +129,12 @@ func Run(opts *Options) (int, error) {
 		if transformer == nil {
 			return ansiProcessor(data)
 		}
-		tokens := Tokenize(byteString(data), opts.Delimiter)
+		var tokens []Token
+		if opts.Ansi {
+			tokens = TokenizeAnsi(byteString(data), opts.Delimiter)
+		} else {
+			tokens = Tokenize(byteString(data), opts.Delimiter)
+		}
 		if opts.Ansi && len(tokens) > 1 {
 			var ansiState *ansiState
 			if prevLineAnsiState != nil {

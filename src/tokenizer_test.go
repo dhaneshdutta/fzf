@@ -119,6 +119,38 @@ func TestTransform(t *testing.T) {
 	}
 }
 
+func TestTokenizeAnsi(t *testing.T) {
+	// Escape with a ';' inside must not be treated as a delimiter.
+	tokens := TokenizeAnsi("\x1b[1;31mfoo\x1b[0m;bar", delimiterRegexp(";"))
+	if len(tokens) != 2 {
+		t.Fatalf("expected 2 tokens, got %d: %v", len(tokens), tokens)
+	}
+	if tokens[0].text.ToString() != "\x1b[1;31mfoo\x1b[0m;" || tokens[0].prefixLength != 0 {
+		t.Errorf("%s", tokens[0])
+	}
+	if tokens[1].text.ToString() != "bar" || tokens[1].prefixLength != 4 {
+		t.Errorf("%s", tokens[1])
+	}
+
+	// A standalone escape sequence is not a token of its own. (Leading
+	// whitespace before the first field belongs to that field, so the
+	// visible text of the second token starts at rune 2.)
+	tokens = TokenizeAnsi("a \x1b[31m b\x1b[0m c", Delimiter{})
+	if len(tokens) != 3 {
+		t.Fatalf("expected 3 tokens, got %d: %v", len(tokens), tokens)
+	}
+	joined := ""
+	for _, token := range tokens {
+		joined += token.text.ToString() + "|"
+	}
+	if joined != "a \x1b[31m |b\x1b[0m |c|" {
+		t.Errorf("joined tokens: %q", joined)
+	}
+	if tokens[1].prefixLength != 3 || tokens[2].prefixLength != 5 {
+		t.Errorf("prefixLengths = %d, %d; want 3, 5", tokens[1].prefixLength, tokens[2].prefixLength)
+	}
+}
+
 func TestTransformIndexOutOfBounds(t *testing.T) {
 	s, _ := splitNth("1")
 	Transform([]Token{}, s)

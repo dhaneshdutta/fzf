@@ -7,9 +7,26 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/junegunn/fzf/src/util"
 )
+
+// stripAnsiCodes removes ANSI escape sequences, keeping only visible text.
+func stripAnsiCodes(text string) string {
+	var builder strings.Builder
+	pos := 0
+	for pos < len(text) {
+		if start, end := nextAnsiEscapeSequence(text[pos:]); start == 0 && end >= 2 {
+			pos += end
+			continue
+		}
+		_, n := utf8.DecodeRuneInString(text[pos:])
+		builder.WriteString(text[pos : pos+n])
+		pos += n
+	}
+	return builder.String()
+}
 
 const rangeEllipsis = 0
 
@@ -216,6 +233,57 @@ func Tokenize(text string, delimiter Delimiter) []Token {
 		}
 	}
 	return withPrefixLengths(tokens, 0)
+}
+
+// TokenizeAnsi tokenizes raw text that may contain ANSI escape sequences.
+// Token boundaries are computed on the stripped (visible) text so delimiters
+// inside escape sequences cannot split tokens, then mapped back to raw spans
+// that keep the escape sequences intact. A token with no visible text (e.g. a
+// standalone color sequence between delimiters) is dropped, matching how
+// --nth/--accept-nth see the line. prefixLength stays in visible coordinates.
+func TokenizeAnsi(text string, delimiter Delimiter) []Token {
+	strippedTokens := Tokenize(stripAnsiCodes(text), delimiter)
+	if len(strippedTokens) == 0 {
+		return strippedTokens
+	}
+
+	// Map rune positions in the stripped text to raw byte offsets, skipping
+	// escape sequences. rawByteAt[i] is the raw offset of the i-th visible
+	// rune; rawByteAt[len] is the raw length.
+	rawByteAt := make([]int, 0, len(text)+1)
+	pos := 0
+	for pos < len(text) {
+		if start, end := nextAnsiEscapeSequence(text[pos:]); start == 0 && end >= 2 {
+			pos += end
+			continue
+		}
+		rawByteAt = append(rawByteAt, pos)
+		_, n := utf8.DecodeRuneInString(text[pos:])
+		pos += n
+	}
+	rawByteAt = append(rawByteAt, len(text))
+
+	ret := make([]Token, 0, len(strippedTokens))
+	rawPos := 0
+	for _, token := range strippedTokens {
+		length := token.text.Length()
+		if length == 0 {
+			continue
+		}
+		begin := token.prefixLength
+		end := begin + int32(length)
+		// Include escape sequences that immediately precede the token's
+		// visible text (e.g. a leading color at the start of the line) so
+		// the extracted field keeps its coloring.
+		start := rawByteAt[begin]
+		if start > rawPos {
+			start = rawPos
+		}
+		chars := util.ToChars(stringBytes(text[start:rawByteAt[end]]))
+		rawPos = rawByteAt[end]
+		ret = append(ret, Token{&chars, begin})
+	}
+	return ret
 }
 
 // StripLastDelimiter removes the trailing delimiter
